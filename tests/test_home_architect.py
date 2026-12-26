@@ -25,6 +25,8 @@ class ArchitectTests(unittest.TestCase):
         self.assertIn("document.getElementById('form')",app.PAGE)
         self.assertIn("formEl.addEventListener('submit'",app.PAGE)
         self.assertIn("basePath+'api/'+name",app.PAGE)
+        self.assertIn("overflow-wrap:anywhere",app.PAGE)
+        self.assertIn("escapeHtml",app.PAGE)
         self.assertNotIn("form.onsubmit",app.PAGE)
 
     @unittest.skipUnless(shutil.which("node"),"node is not installed")
@@ -37,17 +39,59 @@ class ArchitectTests(unittest.TestCase):
         original=app.OPTIONS
         try:
             with tempfile.NamedTemporaryFile(mode="w",delete=False) as handle:
-                json.dump({"max_history_messages":40,"max_context_entities":200,"num_ctx":8192,"num_predict":2000},handle)
+                json.dump({"max_history_messages":40,"max_context_entities":200,"num_ctx":16384,"num_predict":5000},handle)
                 path=handle.name
             app.OPTIONS=Path(path)
             cfg=app.options()
-            self.assertEqual(cfg["max_history_messages"],6)
-            self.assertEqual(cfg["max_context_entities"],20)
-            self.assertEqual(cfg["num_ctx"],4096)
-            self.assertEqual(cfg["num_predict"],512)
+            self.assertEqual(cfg["max_history_messages"],24)
+            self.assertEqual(cfg["max_context_entities"],40)
+            self.assertEqual(cfg["num_ctx"],8192)
+            self.assertEqual(cfg["num_predict"],2048)
         finally:
             app.OPTIONS=original
             Path(path).unlink(missing_ok=True)
+
+    def test_climate_context_includes_setpoints_and_actions(self):
+        states=[{
+            "entity_id":"climate.nest_nest",
+            "state":"cool",
+            "attributes":{
+                "friendly_name":"Nest",
+                "current_temperature":74,
+                "temperature":75,
+                "hvac_action":"idle",
+                "fan_mode":"auto",
+                "current_humidity":48,
+                "temperature_unit":"°F",
+            },
+        }]
+        selected=app.select_context(states,"Upper floor exceeds the 75F cooling target",10)
+        self.assertEqual(len(selected),1)
+        row=selected[0]
+        self.assertEqual(row["current_temperature"],74)
+        self.assertEqual(row["target_temperature"],75)
+        self.assertEqual(row["hvac_action"],"idle")
+        self.assertEqual(row["fan_mode"],"auto")
+        self.assertEqual(row["current_humidity"],48)
+
+    def test_followup_proceed_carries_forward_domain_context(self):
+        recent=[{"role":"user","content":"Run a monitored 10-15 minute circulation trial for the upper floor"}]
+        query=app.effective_context_query("proceed",recent)
+        self.assertIn("circulation trial",query)
+        self.assertIn("proceed",query)
+        self.assertTrue(app.is_climate_query(query))
+
+    def test_climate_diagnostics_computes_spread_and_thermostat_summary(self):
+        states=[
+            {"entity_id":"sensor.upper_temp","state":"77.0","attributes":{"device_class":"temperature","unit_of_measurement":"°F","friendly_name":"Second Floor Temp"}},
+            {"entity_id":"sensor.lower_temp","state":"68.5","attributes":{"device_class":"temperature","unit_of_measurement":"°F","friendly_name":"Ground Temp"}},
+            {"entity_id":"climate.nest_nest","state":"cool","attributes":{"current_temperature":74,"temperature":75,"hvac_action":"cooling","fan_mode":"on"}},
+        ]
+        summary=app.climate_diagnostics(states,{})
+        self.assertIn("max_floor_spread: 8.5",summary)
+        self.assertIn("target=75",summary)
+        self.assertIn("action=cooling",summary)
+        self.assertIn("fan=on",summary)
 
     def test_single_inference_lock_exists(self):
         self.assertIsNotNone(app.inference_lock)
